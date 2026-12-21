@@ -152,6 +152,19 @@ def criar_banco() -> None:
             requisicao_id TEXT NOT NULL,
             detalhes TEXT NOT NULL DEFAULT '{}'
         )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS reservas_notificacao (
+            pedido_id INTEGER PRIMARY KEY, token TEXT NOT NULL, tipo TEXT NOT NULL,
+            disponivel_em INTEGER NOT NULL, tentativas INTEGER NOT NULL)""")
+        conn.execute("""CREATE TRIGGER IF NOT EXISTS invalidar_reserva
+            AFTER UPDATE OF email, previsao_chegada, entregue, data_entrega, deletado ON pedidos
+            WHEN OLD.email IS NOT NEW.email OR OLD.previsao_chegada IS NOT NEW.previsao_chegada
+              OR OLD.entregue IS NOT NEW.entregue OR OLD.data_entrega IS NOT NEW.data_entrega
+              OR OLD.deletado IS NOT NEW.deletado
+            BEGIN DELETE FROM reservas_notificacao WHERE pedido_id=NEW.id; END""")
+        conn.execute("""CREATE TRIGGER IF NOT EXISTS remover_reserva AFTER DELETE ON pedidos
+            BEGIN DELETE FROM reservas_notificacao WHERE pedido_id=OLD.id; END""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_auditoria_data ON eventos_auditoria(ocorrido_em DESC,id DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_auditoria_requisicao ON eventos_auditoria(requisicao_id,acao)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_auditoria_pedido ON eventos_auditoria(pedido_id, id DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_auditoria_acao ON eventos_auditoria(acao, id DESC)")
         conn.execute("""CREATE TRIGGER IF NOT EXISTS auditoria_sem_update BEFORE UPDATE ON eventos_auditoria

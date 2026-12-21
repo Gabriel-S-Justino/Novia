@@ -28,8 +28,8 @@ from flask import (
 )
 
 from extensions import limiter
-from auditoria import registrar, registrar_conta
-from database import conectar
+from auditoria import registrar_conta
+from services.audit_queue import registrar_acesso
 from .login_database import (
     cadastrar_conta, atualizar_conta, listar_usuarios, buscar_usuario_por_username, get_connection,
     init_db,
@@ -105,9 +105,8 @@ def perfil_required(*perfis):
 def auditar_autenticacao(acao, usuario, sucesso):
     # O banco de usuários é separado: registrar falhas sem impedir o login.
     try:
-        with conectar() as conn:
-            registrar(conn, acao, resultado="sucesso" if sucesso else "falha", ator=_sanitizar_para_log(usuario)[:30] or "anonimo")
-            conn.commit()
+        registrar_acesso(acao, resultado="sucesso" if sucesso else "falha",
+                         ator=_sanitizar_para_log(usuario)[:30] or "anonimo")
     except Exception:
         logger.exception("Falha ao registrar evento de autenticação")
 

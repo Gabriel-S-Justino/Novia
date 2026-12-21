@@ -81,3 +81,26 @@ Somente contas com perfil **gestor** ou **administrador** consultam a tela de au
 As alterações de pedidos e os respectivos eventos são gravados na mesma transação. A autenticação utiliza um banco de usuários separado: seu registro de auditoria é melhor esforço e uma falha é registrada no log técnico, sem bloquear o login. Criação de conta e mudança de perfil ou situação são gravadas na mesma transação de seus eventos no banco de usuários. Registros de e-mail dependem da confirmação do SMTP e permanecem sujeitos ao risco de duplicação após interrupção entre o envio e o commit. O horário é armazenado em UTC. O endereço de origem é o interpretado pelo servidor; configure proxy reverso somente quando conexões diretas não confiáveis forem bloqueadas.
 
 Triggers dificultam edição ou exclusão acidental dos eventos pela aplicação, mas não impedem que um administrador do banco os altere ou remova os triggers. Mantenha cópias independentes protegidas, defina quem pode acessá-las e uma política de retenção com a organização. O backup deve incluir os dois bancos e suas tabelas de auditoria. A aplicação não automatiza a exportação imutável nem a eliminação por retenção.
+
+## Atualização da 9.1.0 para a 9.1.1
+
+Com o serviço parado, siga as instruções de backup acima. Preserve o ambiente,
+os dois bancos e os anexos. A inicialização por `python server.py` cria índices,
+gatilhos e a tabela `reservas_notificacao` automaticamente. O diretório do banco
+de pedidos precisa permitir a criação de arquivos. Teste primeiro em cópias
+com `NOTIFICACOES_ATIVAS=false` para evitar mensagens reais.
+
+- O agendador seleciona pedidos pendentes. A reserva por pedido dura 15 minutos
+  e a comunicação SMTP ocorre sem transação aberta. Falhas geram espera de
+  1 a 60 minutos, com nova tentativa no próximo ciclo elegível. Se o processo
+  cair depois da aceitação pelo SMTP e antes da confirmação local, ou o envio
+  exceder a reserva, pode haver reenvio. Confira o provedor antes de intervir.
+- Durante bloqueio, eventos de acesso podem aguardar em
+  `pedidos.db.pendentes.db` ao lado do banco configurado. Proteja e inclua esse
+  arquivo nos backups. A inicialização e os acessos bem-sucedidos recuperam
+  até 100 eventos por vez. Verifique o log e consulte a auditoria após liberar
+  o bloqueio. Alterações de pedido mantêm a auditoria na própria transação.
+- Valide login, consulta de auditoria, edição com anexo e envio controlado.
+  Em caso de HTTP 503, confira o estado do pedido antes de repetir a operação.
+  Se precisar voltar, preserve também os eventos pendentes e reconcilie os
+  envios já aceitos antes de religar as notificações.

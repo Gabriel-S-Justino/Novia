@@ -6,6 +6,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from datetime import datetime
 from urllib.parse import quote
 
@@ -41,76 +42,102 @@ def _preparar_pedido(pedido: dict) -> dict:
     return pedido
 
 
-def _processar_pedido(conn, pedido: dict, hoje) -> None:
-    email = pedido.get("email")
-    if not email:
-        return
+RESERVA_SEGUNDOS = 900
+FLAGS = {"entrega": "email_entregue_enviado", "atraso": "email_atraso_enviado",
+         "prazo": "email_alerta_enviado"}
 
-    pedido = _preparar_pedido(pedido)
 
-    entregue = int(pedido.get("entregue") or 0)
-
-    if entregue == 1:
-        if pedido.get("email_entregue_enviado"):
-            return
-
-        # Pedidos antigos podem não ter data histórica registrada.
-        data_entrega = converter_data(pedido.get("data_entrega"))
-
-        enviado = email_entregue(email, pedido, data_entrega)
-        registrar(conn, "notificacao_entrega", pedido["id"], resultado="sucesso" if enviado else "falha", ator="sistema")
-        if enviado:
-            conn.execute(
-                "UPDATE pedidos SET email_entregue_enviado = 1 WHERE id = ?",
-                (pedido["id"],),
-            )
-        return
-
-    previsao = converter_data(pedido.get("previsao_chegada"))
+def _pendencia(pedido, hoje):
+    if not pedido["email"] or pedido["deletado"]:
+        return None
+    if pedido["entregue"]:
+        return None if pedido["email_entregue_enviado"] else "entrega"
+    previsao = converter_data(pedido["previsao_chegada"])
     if not previsao:
-        return
-
+        return None
     dias = (previsao - hoje).days
-
     if dias < 0:
-        if pedido.get("email_atraso_enviado"):
-            return
-
-        enviado = email_atrasado(email, pedido, abs(dias))
-        registrar(conn, "notificacao_atraso", pedido["id"], resultado="sucesso" if enviado else "falha", ator="sistema")
-        if enviado:
-            conn.execute(
-                "UPDATE pedidos SET email_atraso_enviado = 1 WHERE id = ?",
-                (pedido["id"],),
-            )
-        return
-
-    if 0 <= dias <= DIAS_ALERTA:
-        if pedido.get("email_alerta_enviado"):
-            return
-
-        enviado = email_alerta(email, pedido, dias)
-        registrar(conn, "notificacao_prazo", pedido["id"], resultado="sucesso" if enviado else "falha", ator="sistema")
-        if enviado:
-            conn.execute(
-                "UPDATE pedidos SET email_alerta_enviado = 1 WHERE id = ?",
-                (pedido["id"],),
-            )
+        return None if pedido["email_atraso_enviado"] else "atraso"
+    if dias <= DIAS_ALERTA and not pedido["email_alerta_enviado"]:
+        return "prazo"
+    return None
 
 
-def verificar_pedido(pedido_id) -> None:
-    # A transação bloqueia outra instância antes da leitura e envio.
+def _reservar(pedido_id, hoje):
     with conectar() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        linha = conn.execute("SELECT * FROM pedidos WHERE id=? AND deletado=0", (pedido_id,)).fetchone()
-        if linha:
-            _processar_pedido(conn, dict(linha), datetime.now().date())
+        linha = conn.execute("SELECT * FROM pedidos WHERE id=?", (pedido_id,)).fetchone()
+        tipo = _pendencia(linha, hoje) if linha else None
+        if not tipo:
+            return None
+        agora = int(time.time())
+        token = uuid.uuid4().hex
+        reserva = conn.execute("""INSERT INTO reservas_notificacao
+            (pedido_id, token, tipo, disponivel_em, tentativas) VALUES (?,?,?,?,1)
+            ON CONFLICT(pedido_id) DO UPDATE SET token=excluded.token,
+            tipo=excluded.tipo, disponivel_em=excluded.disponivel_em,
+            tentativas=CASE WHEN tipo=excluded.tipo THEN tentativas+1 ELSE 1 END
+            WHERE disponivel_em<=?""",
+            (pedido_id, token, tipo, agora + RESERVA_SEGUNDOS, agora))
+        conn.commit()
+        return (dict(linha), tipo, token) if reserva.rowcount else None
+
+
+def _enviar(pedido, tipo, hoje):
+    destino = pedido["email"]
+    if tipo == "entrega":
+        return email_entregue(destino, pedido, converter_data(pedido["data_entrega"]))
+    dias = (converter_data(pedido["previsao_chegada"]) - hoje).days
+    if tipo == "atraso":
+        return email_atrasado(destino, pedido, abs(dias))
+    return email_alerta(destino, pedido, dias)
+
+
+def _finalizar(pedido_id, tipo, token, enviado):
+    with conectar() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        reserva = conn.execute("""SELECT tentativas FROM reservas_notificacao
+            WHERE pedido_id=? AND token=?""", (pedido_id, token)).fetchone()
+        registrar(conn, "notificacao_" + tipo, pedido_id,
+                  detalhes={} if reserva else {"reserva_invalidada": True},
+                  resultado="sucesso" if enviado else "falha", ator="sistema")
+        # Uma edição ou nova reserva pode ter ocorrido durante o SMTP.
+        if reserva and enviado:
+            conn.execute(f"UPDATE pedidos SET {FLAGS[tipo]}=1 WHERE id=?", (pedido_id,))
+            conn.execute("DELETE FROM reservas_notificacao WHERE pedido_id=?", (pedido_id,))
+        elif reserva:
+            espera = min(3600, 60 * 2 ** min(reserva["tentativas"] - 1, 6))
+            conn.execute("UPDATE reservas_notificacao SET disponivel_em=? WHERE pedido_id=?",
+                         (int(time.time()) + espera, pedido_id))
         conn.commit()
 
 
+def verificar_pedido(pedido_id) -> None:
+    hoje = datetime.now().date()
+    reserva = _reservar(pedido_id, hoje)
+    if not reserva:
+        return
+    pedido, tipo, token = reserva
+    enviado = False
+    try:
+        enviado = _enviar(_preparar_pedido(pedido), tipo, hoje)
+    finally:
+        _finalizar(pedido_id, tipo, token, enviado)
+
+
 def verificar_pedidos() -> None:
+    hoje = datetime.now().date()
     with conectar() as conn:
-        ids = [row["id"] for row in conn.execute("SELECT id FROM pedidos WHERE deletado=0").fetchall()]
+        linhas = conn.execute("""SELECT p.id, email, deletado, entregue, previsao_chegada,
+            email_atraso_enviado, email_alerta_enviado, email_entregue_enviado
+            FROM pedidos p LEFT JOIN reservas_notificacao r ON p.id=r.pedido_id
+            WHERE deletado=0 AND email IS NOT NULL AND email<>''
+            AND (r.disponivel_em IS NULL OR r.disponivel_em<=?)
+            AND ((entregue=1 AND coalesce(email_entregue_enviado,0)=0)
+              OR (coalesce(entregue,0)=0 AND previsao_chegada IS NOT NULL
+              AND (coalesce(email_atraso_enviado,0)=0 OR coalesce(email_alerta_enviado,0)=0)))""",
+            (int(time.time()),))
+        ids = [row["id"] for row in linhas if _pendencia(row, hoje)]
     for pedido_id in ids:
         try:
             verificar_pedido(pedido_id)

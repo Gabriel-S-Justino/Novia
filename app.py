@@ -1,4 +1,6 @@
 import os
+import sqlite3
+from services.audit_queue import ocupado
 import logging
 import ipaddress
 from datetime import timedelta
@@ -52,6 +54,16 @@ def _solicita_json():
     )
 
 
+@app.errorhandler(sqlite3.OperationalError)
+def erro_operacional(erro):
+    if not ocupado(erro):
+        logger.error("Erro operacional do banco", exc_info=True)
+        return "Erro interno.", 500
+    mensagem = "Banco ocupado. Tente novamente em instantes."
+    resposta = jsonify(success=False, error=mensagem) if _solicita_json() else mensagem
+    return resposta, 503, {"Retry-After": "2"}
+
+
 @app.errorhandler(404)
 def pagina_nao_encontrada(_erro):
     if _solicita_json():
@@ -92,7 +104,7 @@ def adicionar_cabecalhos_de_seguranca(response):
 # =========================================================
 # VERSÃO
 # =========================================================
-APP_VERSION = "8.0.2"
+APP_VERSION = "9.1.1"
 
 
 @app.context_processor

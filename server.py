@@ -7,6 +7,7 @@ from waitress import serve
 
 from config import LOG_FOLDER, NOTIFICACOES_ATIVAS
 from database import criar_banco
+from services.audit_queue import reprocessar
 from services.notification_service import iniciar_scheduler
 from app import app
 
@@ -116,13 +117,18 @@ except ValueError:
 # =========================================================
 
 logger.info("=========================================================")
-logger.info("Controle de pedidos - CNP")
+logger.info("Nóvia - Gestão de Pedidos")
 logger.info("Created by - Gabriel S. Justino")
+logger.info("Portfólio - https://gabrieljustino.com.br")
 logger.info("=========================================================")
 
 try:
     logger.info("Inicializando banco...")
     criar_banco()
+    try:
+        reprocessar()
+    except Exception:
+        logger.exception("Auditoria pendente será reprocessada no próximo acesso")
     logger.info("Banco inicializado")
 
     if NOTIFICACOES_ATIVAS:

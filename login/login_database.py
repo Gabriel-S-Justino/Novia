@@ -135,6 +135,7 @@ def init_db():
             ator TEXT NOT NULL, acao TEXT NOT NULL, resultado TEXT NOT NULL,
             origem TEXT, requisicao_id TEXT NOT NULL, detalhes TEXT NOT NULL DEFAULT '{}'
         )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_contas_data ON eventos_contas(ocorrido_em DESC,id DESC)")
         conn.execute("""CREATE TRIGGER IF NOT EXISTS eventos_contas_sem_update BEFORE UPDATE ON eventos_contas
             BEGIN SELECT RAISE(ABORT, 'Eventos não podem ser alterados'); END""")
         conn.execute("""CREATE TRIGGER IF NOT EXISTS eventos_contas_sem_delete BEFORE DELETE ON eventos_contas

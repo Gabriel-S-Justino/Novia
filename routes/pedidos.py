@@ -1,6 +1,8 @@
 # pedidos.py
 
 import logging
+from contextlib import ExitStack
+from services.audit_queue import registrar_acesso
 import os
 import secrets
 import uuid
@@ -403,6 +405,15 @@ def salvar():
 # EDITAR
 # =========================================================
 
+def _descartar_arquivo(caminho):
+    try:
+        os.remove(caminho)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.exception("Falha ao remover upload não confirmado")
+
+
 @pedidos_bp.route("/editar/<int:id>", methods=["POST"])
 @login_required
 def editar(id):
@@ -454,7 +465,19 @@ def editar(id):
     if data_embarque:
         data_embarque = converter_data(data_embarque).isoformat()
 
-    with conectar() as conn:
+    with ExitStack() as limpeza, ExitStack() as conexoes:
+        novo_arquivo = None
+        arquivo = request.files.get("arquivo")
+        if arquivo and arquivo.filename:
+            if not arquivo_upload_valido(arquivo):
+                return jsonify({"success": False, "error": "Tipo ou conteúdo de arquivo não permitido"}), 400
+            nome = f"{uuid.uuid4().hex}_{secure_filename(arquivo.filename)}"
+            caminho = os.path.join(gerar_pasta_upload(UPLOAD_FOLDER), nome)
+            limpeza.callback(_descartar_arquivo, caminho)
+            arquivo.save(caminho)
+            novo_arquivo = os.path.relpath(caminho, UPLOAD_FOLDER).replace(os.sep, "/")
+
+        conn = conexoes.enter_context(conectar())
         conn.execute("BEGIN IMMEDIATE")
         pedido = conn.execute(
             "SELECT * FROM pedidos WHERE id=? AND deletado=0",
@@ -469,29 +492,8 @@ def editar(id):
             nova_observacao,
         )
 
-        # Mantém o arquivo já salvo por padrão — só troca se um novo
-        # arquivo foi de fato enviado neste request. Sem isso, o campo
-        # "arquivo" do formulário de edição era ignorado e a coluna
-        # nunca era atualizada, mesmo quando um novo arquivo era
-        # selecionado no modal.
-        arquivo_nome = pedido["arquivo"]
         arquivo_antigo = pedido["arquivo"]
-        arquivo = request.files.get("arquivo")
-
-        if arquivo and arquivo.filename:
-            if not arquivo_upload_valido(arquivo):
-                return jsonify({"success": False, "error": "Tipo ou conteúdo de arquivo não permitido"}), 400
-
-            nome_original = secure_filename(arquivo.filename)
-            nome = f"{uuid.uuid4().hex[:8]}_{nome_original}"
-
-            pasta = gerar_pasta_upload(UPLOAD_FOLDER)
-            caminho = os.path.join(pasta, nome)
-            arquivo.save(caminho)
-
-            agora = datetime.now()
-            arquivo_nome = f"{agora.strftime('%Y')}/{agora.strftime('%m')}/{nome}"
-
+        arquivo_nome = novo_arquivo or arquivo_antigo
         prazo_alterado = converter_data(pedido["previsao_chegada"]) != previsao_valida
         if prazo_alterado:
             conn.execute("UPDATE pedidos SET email_alerta_enviado=0, email_atraso_enviado=0 WHERE id=?", (id,))
@@ -546,6 +548,7 @@ def editar(id):
             registrar(conn, "pedido_editado", id, {"alteracoes": diferencas})
         conn.commit()
 
+        limpeza.pop_all()
         # Só remove o arquivo antigo do disco depois do commit ter dado
         # certo, e só quando ele foi de fato substituído — nunca apaga
         # o arquivo atual se nada novo foi enviado.
@@ -680,8 +683,7 @@ def historico_pedido(id):
         eventos = conn.execute("""SELECT id, ocorrido_em, ator, acao, resultado, detalhes
             FROM eventos_auditoria WHERE pedido_id=? AND (? IS NULL OR id < ?)
             ORDER BY id DESC LIMIT 51""", (id, antes, antes)).fetchall()
-        registrar(conn, "auditoria_consultada", id, {"tipo": "historico_pedido"})
-        conn.commit()
+    registrar_acesso("auditoria_consultada", id, {"tipo": "historico_pedido"})
     import json
     itens = [dict(e) for e in eventos[:50]]
     for item in itens: item['detalhes'] = json.loads(item['detalhes'])
@@ -724,8 +726,7 @@ def auditoria():
             SELECT id, ocorrido_em, ator, acao, NULL AS pedido_id, resultado, origem, requisicao_id, detalhes, 'contas' AS fonte FROM contas.eventos_contas
         ) WHERE """ + " AND ".join(condicoes) + " ORDER BY ocorrido_em DESC, fonte DESC, id DESC LIMIT 51"
         eventos = conn.execute(consulta, valores).fetchall()
-        registrar(conn, "auditoria_consultada", detalhes={"tipo": "lista"})
-        conn.commit()
+    registrar_acesso("auditoria_consultada", detalhes={"tipo": "lista"})
     itens = [dict(e) for e in eventos[:50]]
     for item in itens: item['detalhes'] = json.loads(item['detalhes'])
     filtros = {'pedido': pedido, 'ator': ator, 'acao': acao, 'de': de, 'ate': ate}
@@ -742,6 +743,6 @@ def uploads(filename):
     resposta = send_from_directory(UPLOAD_FOLDER, filename)
     with conectar() as conn:
         pedidos = conn.execute("SELECT id FROM pedidos WHERE arquivo=? AND deletado=0", (filename,)).fetchall()
-        for pedido in pedidos: registrar(conn, "anexo_acessado", pedido['id'])
-        conn.commit()
+    for pedido in pedidos:
+        registrar_acesso("anexo_acessado", pedido["id"])
     return resposta
