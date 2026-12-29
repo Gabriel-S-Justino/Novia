@@ -13,3 +13,15 @@ Existem dois bancos: pedidos (inclui `eventos_auditoria`) e usuários (inclui pe
 Os testes usam bancos temporários e simulam SMTP. Incluem migração sintética, permissões, fluxo de pedidos, validação e auditoria. Não substituem teste em uma cópia dos dados reais, teste real de SMTP, teste de carga ou avaliação externa de segurança.
 
 Migrações são aplicadas na inicialização e devem ser aditivas e idempotentes. Preserve os campos antigos, faça testes com cópias e nunca armazene credenciais ou dados reais no repositório. Antes de integrar mudanças, confira a branch principal, os testes, o guia de migração e o comportamento com dados existentes.
+
+## Testes de duplicidade
+
+A suíte acima inclui `tests/test_duplicidade.py`. Ela cobre números opcionais, fornecedores diferentes, pedidos entregues ou na lixeira, confirmação vencida, troca de referência, anexos, auditoria e cadastros simultâneos. Para validar a interação no Chromium com a aplicação local e dados temporários, execute no ambiente de desenvolvimento com as dependências da aplicação instaladas.
+
+```powershell
+python -m pip install playwright
+python -m playwright install chromium
+python tests/e2e_homologacao.py
+```
+
+O teste abre o aviso no cadastro e na edição, volta pelo botão e pela tecla Esc, verifica a preservação do formulário e confirma as duas operações. As capturas e o log ficam em `artifacts/e2e` ou na pasta definida por `E2E_ARTIFACTS`.

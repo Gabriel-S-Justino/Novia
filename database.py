@@ -141,6 +141,9 @@ def criar_banco() -> None:
             if not coluna_existe(conn, "pedidos", coluna):
                 conn.execute(sql)
 
+        conn.execute("""CREATE INDEX IF NOT EXISTS idx_pedidos_numero_ativo
+                        ON pedidos(trim(numero_pedido) COLLATE NOCASE) WHERE deletado=0""")
+
         conn.execute("""CREATE TABLE IF NOT EXISTS eventos_auditoria (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             ocorrido_em TEXT NOT NULL,

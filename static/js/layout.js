@@ -16,7 +16,12 @@ window.requestJson = async function requestJson(url, options = {}, fallback = "N
     }
     let data;
     try { data = await response.json(); } catch (_) { throw new Error(fallback); }
-    if (!response.ok) throw new Error(typeof data?.error === "string" ? data.error : fallback);
+    if (!response.ok) {
+        const error = new Error(typeof data?.error === "string" ? data.error : fallback);
+        error.status = response.status;
+        error.data = data;
+        throw error;
+    }
     return data;
 };
 

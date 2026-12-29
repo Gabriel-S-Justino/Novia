@@ -101,7 +101,7 @@ def consultar_pedido(contexto, pedido_id, ativo=True):
     return dados.get("pedido")
 
 
-def criar_pedido(pagina, numero, responsavel, vendedor, testar_anexo=False):
+def preencher_pedido(pagina, numero, responsavel, vendedor):
     pagina.get_by_role("button", name="+ Novo pedido", exact=True).click()
     modal = pagina.locator("#modalPedidoNovo")
     expect(modal).to_be_visible()
@@ -120,6 +120,12 @@ def criar_pedido(pagina, numero, responsavel, vendedor, testar_anexo=False):
         form.locator('[name="' + campo + '"]').fill(valor)
     form.locator('[name="tipo_frete"]').select_option("Rodoviário")
     expect(form.locator("#percentual_frete_novo")).to_have_value("10,00%")
+    return form
+
+
+def criar_pedido(pagina, numero, responsavel, vendedor, testar_anexo=False):
+    form = preencher_pedido(pagina, numero, responsavel, vendedor)
+    modal = pagina.locator("#modalPedidoNovo")
     if testar_anexo:
         form.locator('[name="arquivo"]').set_input_files({
             "name": "falso.pdf", "mimeType": "application/pdf", "buffer": b"nao e pdf"
@@ -147,6 +153,48 @@ def criar_pedido(pagina, numero, responsavel, vendedor, testar_anexo=False):
     assert pedido["responsavel"] == responsavel
     assert pedido["vendedor"] == vendedor
     assert float(pedido["valor"]) == 150.0
+
+
+def verificar_duplicidade(pagina):
+    linhas = pagina.locator(".order-row").filter(has_text="#QA-101")
+    expect(linhas).to_have_count(1)
+    form = preencher_pedido(pagina, "QA-101", "Equipe Oeste", "Vendedor C")
+    form.locator('[name="arquivo"]').set_input_files({
+        "name": "parcial.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4 teste"
+    })
+    salvar = form.get_by_role("button", name="Salvar pedido", exact=True)
+    aviso = pagina.get_by_role("dialog", name="Número de pedido já usado")
+    voltar = aviso.get_by_role("button", name="Voltar e revisar")
+    confirmar = aviso.get_by_role("button", name="Salvar mesmo assim")
+    salvar.click()
+    expect(voltar).to_be_focused()
+    expect(aviso).to_contain_text("Fornecedor QA QA-101")
+    captura(pagina, "13-confirmacao-duplicidade")
+    voltar.click()
+    expect(form.locator('[name="numero_pedido"]')).to_be_focused()
+    expect(form.locator('[name="responsavel"]')).to_have_value("Equipe Oeste")
+    expect(form.locator('[name="arquivo"]')).to_have_value(re.compile("parcial.pdf$"))
+    salvar.click()
+    with pagina.expect_navigation(wait_until="domcontentloaded"):
+        confirmar.click()
+    expect(linhas).to_have_count(2)
+
+    linha = pagina.locator(".order-row").filter(has_text="#QA-202")
+    linha.get_by_role("button", name="Editar", exact=True).click()
+    edicao = pagina.locator("#formEditar")
+    edicao.locator('[name="numero_pedido"]').fill("QA-101")
+    alterar = edicao.get_by_role("button", name="Salvar alterações")
+    alterar.click()
+    expect(aviso).to_be_visible()
+    pagina.keyboard.press("Escape")
+    expect(aviso).to_be_hidden()
+    expect(edicao.locator('[name="numero_pedido"]')).to_be_focused()
+    expect(linha).to_have_count(1)
+    alterar.click()
+    with pagina.expect_navigation(wait_until="domcontentloaded"):
+        confirmar.click()
+    expect(linhas).to_have_count(3)
+    expect(linha).to_have_count(0)
 
 
 def fluxo_desktop(pagina, contexto):
@@ -244,6 +292,7 @@ def fluxo_desktop(pagina, contexto):
     verifica_404(pagina, "11-404-autenticado")
     pagina.get_by_role("link", name="Ir para o painel").click()
     expect(pagina.locator(".orders-table")).to_contain_text("#QA-101")
+    verificar_duplicidade(pagina)
     pagina.get_by_role("button", name="Sair", exact=True).click()
     expect(pagina).to_have_url(re.compile(r"/login$"))
     assert contexto.request.get(BASE + "/painel", max_redirects=0).status == 302

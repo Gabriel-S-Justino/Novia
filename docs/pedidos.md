@@ -7,3 +7,14 @@ Use **Novo pedido** para abrir o modal. Preencha os campos obrigatórios, datas 
 A tabela permite visualizar, editar, marcar/desmarcar entrega e mover para a lixeira. A lixeira permite restaurar. Para gestores e administradores, **Histórico** abre os eventos de um pedido na auditoria. Há paginação no painel.
 
 Os status são exclusivos, em ordem de regra: entregue, atrasado, próximo do prazo (hoje até três dias), em trânsito, novo e aguardando envio. Um pedido próximo do prazo ou atrasado pode já ter embarcado. O painel e a auditoria não devem ser interpretados como comprovantes externos de entrega.
+
+## Número de pedido já usado
+
+Ao salvar um novo pedido ou alterar o número de um pedido existente, a Nóvia procura o mesmo número entre todos os fornecedores. A verificação inclui entregues e ignora a lixeira. O aviso mostra o fornecedor e a data do pedido com o maior ID interno entre os registros encontrados.
+
+- **Voltar e revisar** ou **Esc** devolve o foco ao número. Os campos e o anexo selecionado permanecem no formulário. Nenhuma alteração é gravada.
+- **Salvar mesmo assim** confirma a repetição, por exemplo, para outra entrega parcial. No cadastro, cada pedido recebe seu próprio ID. Na edição, somente o pedido aberto é atualizado.
+
+O número continua opcional. Espaços nas pontas e diferenças entre letras maiúsculas e minúsculas de A a Z são ignorados na busca. Os zeros à esquerda contam. Por exemplo, `PC-012` e `pc-012` geram aviso, enquanto `PC-12` é distinto. Editar outros campos sem mudar o número e restaurar da lixeira mantêm o fluxo anterior.
+
+Se o aviso reaparecer após a confirmação, confira os dados novamente. A confirmação vale por cinco minutos e a referência pode ter mudado enquanto o formulário estava aberto.

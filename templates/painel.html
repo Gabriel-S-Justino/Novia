@@ -243,6 +243,24 @@
     </div>
 </div>
 
+<dialog id="confirmarDuplicidade" aria-labelledby="tituloDuplicidade" aria-describedby="resumoDuplicidade">
+    <header class="modal-header">
+        <div><span class="eyebrow">Confira antes de salvar</span><h2 id="tituloDuplicidade">Número de pedido já usado</h2></div>
+    </header>
+    <div id="resumoDuplicidade">
+        <p>Já existe um pedido com o número <strong data-numero></strong>.</p>
+        <dl>
+            <dt>Fornecedor</dt><dd data-fornecedor></dd>
+            <dt>Data do pedido</dt><dd data-data></dd>
+        </dl>
+        <p>Deseja salvar mesmo assim?</p>
+    </div>
+    <form method="dialog" class="modal-footer">
+        <button type="submit" value="voltar" class="btn btn-ghost" autofocus>Voltar e revisar</button>
+        <button type="submit" value="salvar" class="btn btn-primary">Salvar mesmo assim</button>
+    </form>
+</dialog>
+
 <script src="{{ url_for('static', filename='js/sidebar.js') }}"></script>
 <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
 {% endblock %}

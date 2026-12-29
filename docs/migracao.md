@@ -104,3 +104,9 @@ com `NOTIFICACOES_ATIVAS=false` para evitar mensagens reais.
   Em caso de HTTP 503, confira o estado do pedido antes de repetir a operação.
   Se precisar voltar, preserve também os eventos pendentes e reconcilie os
   envios já aceitos antes de religar as notificações.
+
+## Atualização com aviso de número repetido
+
+Atualize o servidor, os modelos HTML, o JavaScript e o CSS juntos. Execute `python server.py` para criar o índice não exclusivo `idx_pedidos_numero_ativo` automaticamente. Os números repetidos já existentes são preservados. Não é necessário alterar o arquivo `.env` nem corrigir os registros antigos.
+
+Em uma cópia, recarregue o painel e teste [as duas opções do aviso](pedidos.md#número-de-pedido-já-usado). Confira que voltar mantém os campos, que confirmar cria apenas um novo registro e que o histórico mostra o ID de referência. Teste também a alteração de um número na edição.

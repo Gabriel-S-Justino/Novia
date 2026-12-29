@@ -4,7 +4,6 @@ import logging
 from contextlib import ExitStack
 from services.audit_queue import registrar_acesso
 import os
-import secrets
 import uuid
 from datetime import datetime
 from functools import wraps
@@ -12,6 +11,7 @@ from functools import wraps
 from flask import (
     Blueprint,
     abort,
+    current_app,
     flash,
     jsonify,
     redirect,
@@ -21,6 +21,7 @@ from flask import (
     session,
     url_for,
 )
+from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.utils import secure_filename
 
 from auditoria import registrar, alteracoes
@@ -30,6 +31,7 @@ from helpers import (
     arquivo_upload_valido,
     converter_data,
     email_valido,
+    formatar_data,
     formatar_moeda,
     gerar_pasta_upload,
     gerar_status_linha,
@@ -270,6 +272,53 @@ def validar_dados_comuns(form):
     return None
 
 
+def _verificar_duplicidade(conn, numero, pedido=None):
+    """Verifica dentro da transação de escrita. Nunca espera pelo usuário com o banco bloqueado."""
+    if not numero or (pedido is not None and numero == pedido["numero_pedido"]):
+        return None, None
+
+    outro = conn.execute(
+        """SELECT id, fornecedor, data_pedido FROM pedidos
+           WHERE deletado=0 AND trim(numero_pedido) = ? COLLATE NOCASE
+             AND id IS NOT ?
+           ORDER BY id DESC LIMIT 1""",
+        (numero, pedido["id"] if pedido is not None else None),
+    ).fetchone()
+    if outro is None:
+        return None, None
+
+    # A confirmação vale apenas para este usuário, operação e registro exibido.
+    assinatura = URLSafeTimedSerializer(current_app.secret_key, salt="pedido-duplicado")
+    contexto = [session["usuario"], request.path, numero, dict(outro)]
+    token = request.form.get("confirmacao_duplicidade")
+    if token:
+        try:
+            if assinatura.loads(token, max_age=300) == contexto:
+                return None, outro["id"]
+        except BadData:
+            pass  # Confirmação inválida ou vencida exige uma nova decisão.
+
+    aviso = jsonify(
+        success=False, code="numero_pedido_duplicado",
+        error="Já existe um pedido com esse número.",
+        numero_pedido=numero, fornecedor=outro["fornecedor"],
+        data_pedido=formatar_data(outro["data_pedido"]),
+        confirmacao_duplicidade=assinatura.dumps(contexto),
+    )
+    return (aviso, 409), None
+
+
+def _salvar_anexo(arquivo, limpeza):
+    """Remove o novo arquivo se o pedido não for confirmado na transação."""
+    if not arquivo or not arquivo.filename:
+        return None
+    nome = f"{uuid.uuid4().hex}_{secure_filename(arquivo.filename)}"
+    caminho = os.path.join(gerar_pasta_upload(UPLOAD_FOLDER), nome)
+    limpeza.callback(_descartar_arquivo, caminho)
+    arquivo.save(caminho)
+    return os.path.relpath(caminho, UPLOAD_FOLDER).replace(os.sep, "/")
+
+
 @pedidos_bp.route("/salvar", methods=["POST"])
 @login_required
 def salvar():
@@ -337,27 +386,17 @@ def salvar():
     if data_embarque:
         data_embarque = converter_data(data_embarque).isoformat()
 
-    arquivo_nome = None
     arquivo = request.files.get("arquivo")
+    if arquivo and arquivo.filename and not arquivo_upload_valido(arquivo):
+        return erro_cadastro("Tipo ou conteúdo de arquivo não permitido")
 
-    if arquivo and arquivo.filename:
-        if not arquivo_upload_valido(arquivo):
-            return erro_cadastro("Tipo ou conteúdo de arquivo não permitido")
+    with ExitStack() as limpeza, conectar() as conn:
+        arquivo_nome = _salvar_anexo(arquivo, limpeza)
+        conn.execute("BEGIN IMMEDIATE")
+        aviso, duplicado_id = _verificar_duplicidade(conn, numero_pedido)
+        if aviso:
+            return aviso
 
-        nome_original = secure_filename(arquivo.filename)
-
-        # Prefixo único evita sobrescrever arquivo de outro pedido com
-        # o mesmo nome original no mesmo mês.
-        nome = f"{uuid.uuid4().hex[:8]}_{nome_original}"
-
-        pasta = gerar_pasta_upload(UPLOAD_FOLDER)
-        caminho = os.path.join(pasta, nome)
-        arquivo.save(caminho)
-
-        agora = datetime.now()
-        arquivo_nome = f"{agora.strftime('%Y')}/{agora.strftime('%m')}/{nome}"
-
-    with conectar() as conn:
         cursor = conn.execute(
             """
             INSERT INTO pedidos(
@@ -393,8 +432,12 @@ def salvar():
         
         pedido_id = cursor.lastrowid
         novo_pedido = conn.execute("SELECT * FROM pedidos WHERE id=?", (pedido_id,)).fetchone()
-        registrar(conn, "pedido_criado", pedido_id, {"alteracoes": alteracoes({}, novo_pedido)})
+        detalhes = {"alteracoes": alteracoes({}, novo_pedido)}
+        if duplicado_id is not None:
+            detalhes["duplicidade_confirmada_com"] = duplicado_id
+        registrar(conn, "pedido_criado", pedido_id, detalhes)
         conn.commit()
+        limpeza.pop_all()
         
 
     if request.headers.get("X-Requested-With") == "XMLHttpRequest":
@@ -465,19 +508,12 @@ def editar(id):
     if data_embarque:
         data_embarque = converter_data(data_embarque).isoformat()
 
-    with ExitStack() as limpeza, ExitStack() as conexoes:
-        novo_arquivo = None
-        arquivo = request.files.get("arquivo")
-        if arquivo and arquivo.filename:
-            if not arquivo_upload_valido(arquivo):
-                return jsonify({"success": False, "error": "Tipo ou conteúdo de arquivo não permitido"}), 400
-            nome = f"{uuid.uuid4().hex}_{secure_filename(arquivo.filename)}"
-            caminho = os.path.join(gerar_pasta_upload(UPLOAD_FOLDER), nome)
-            limpeza.callback(_descartar_arquivo, caminho)
-            arquivo.save(caminho)
-            novo_arquivo = os.path.relpath(caminho, UPLOAD_FOLDER).replace(os.sep, "/")
+    arquivo = request.files.get("arquivo")
+    if arquivo and arquivo.filename and not arquivo_upload_valido(arquivo):
+        return jsonify({"success": False, "error": "Tipo ou conteúdo de arquivo não permitido"}), 400
 
-        conn = conexoes.enter_context(conectar())
+    with ExitStack() as limpeza, conectar() as conn:
+        novo_arquivo = _salvar_anexo(arquivo, limpeza)
         conn.execute("BEGIN IMMEDIATE")
         pedido = conn.execute(
             "SELECT * FROM pedidos WHERE id=? AND deletado=0",
@@ -486,6 +522,10 @@ def editar(id):
 
         if not pedido:
             return jsonify({"success": False})
+
+        aviso, duplicado_id = _verificar_duplicidade(conn, numero_pedido, pedido)
+        if aviso:
+            return aviso
 
         observacao = adicionar_observacao(
             pedido["observacao"],
@@ -545,7 +585,10 @@ def editar(id):
         atualizado = conn.execute("SELECT * FROM pedidos WHERE id=?", (id,)).fetchone()
         diferencas = alteracoes(pedido, atualizado)
         if diferencas:
-            registrar(conn, "pedido_editado", id, {"alteracoes": diferencas})
+            detalhes = {"alteracoes": diferencas}
+            if duplicado_id is not None:
+                detalhes["duplicidade_confirmada_com"] = duplicado_id
+            registrar(conn, "pedido_editado", id, detalhes)
         conn.commit()
 
         limpeza.pop_all()

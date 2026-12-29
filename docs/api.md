@@ -24,3 +24,9 @@ O formulário de cadastro recebe `username`, `email` opcional, `senha`, `confirm
 Detalhes de implementação podem mudar junto com a aplicação. Antes de integrar sistemas externos, defina uma API estável com autenticação e autorização próprias, documentação de contrato, limites e testes.
 
 Erros de navegação 404 e CSRF são exibidos em páginas próprias; requisições JSON recebem erro JSON com status HTTP correspondente. Anexos novos e substituídos passam por verificação de extensão, MIME e assinatura básica.
+
+## Confirmação de número repetido
+
+Em `POST /salvar` e `POST /editar/<id>`, um [número repetido](pedidos.md#número-de-pedido-já-usado) que exige confirmação retorna **HTTP 409** em JSON. A resposta contém `success: false`, `code: "numero_pedido_duplicado"`, `error`, `numero_pedido`, `fornecedor`, `data_pedido` da referência e `confirmacao_duplicidade`. O servidor encerra a transação sem gravar o pedido ou seu evento e descarta o novo anexo provisório.
+
+Após a confirmação explícita, reenvie o mesmo formulário para a mesma rota com o anexo, o CSRF e o campo `confirmacao_duplicidade` recebido. O painel usa `X-Requested-With: XMLHttpRequest`. Não repita automaticamente um 409. O valor assinado expira em cinco minutos e está vinculado ao usuário, à rota, ao número e ao pedido de referência exibido. Se a referência mudar ou a confirmação for inválida e ainda houver conflito, o servidor retorna novo 409. Sem conflito, vale o fluxo normal de sucesso.

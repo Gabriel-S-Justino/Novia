@@ -21,7 +21,7 @@ function abrirModal(modalId) {
 
 function fecharModal(modalId) {
     const modal = document.getElementById(modalId);
-    if (!modal || modal.getAttribute("aria-hidden") === "true") return;
+    if (!modal || modal.inert || modal.getAttribute("aria-hidden") === "true") return;
     modal.setAttribute("aria-hidden", "true");
     modal.inert = true;
     modal.classList.add("modal-saindo");
@@ -235,25 +235,60 @@ function calcularPercentualFrete(valorNotaId, freteId, percentualId) {
     percentual.value = `${resultado.toFixed(2).replace('.', ',')}%`;
 }
 
-document.getElementById("formEditar")?.addEventListener("submit", async function (e) {
-    e.preventDefault();
-    const form = this;
+function confirmarNumeroRepetido(dados) {
+    const dialogo = document.getElementById("confirmarDuplicidade");
+    dialogo.querySelector("[data-numero]").textContent = dados.numero_pedido;
+    dialogo.querySelector("[data-fornecedor]").textContent = dados.fornecedor || "Não informado";
+    dialogo.querySelector("[data-data]").textContent = dados.data_pedido || "Não informada";
+    dialogo.returnValue = "voltar";
+    dialogo.showModal();
+    return new Promise(resolve => {
+        dialogo.addEventListener("close", () => resolve(dialogo.returnValue === "salvar"), { once: true });
+    });
+}
+
+async function enviarPedido(form) {
+    const dados = new FormData(form);
+    const headers = { "X-CSRF-Token": csrfToken, "X-Requested-With": "XMLHttpRequest" };
+    // Cada novo conflito requer outra decisão, inclusive após expirar a confirmação.
+    while (true) {
+        try {
+            return await window.requestJson(form.action, { method: "POST", headers, body: dados });
+        } catch (erro) {
+            if (erro.status !== 409 || erro.data?.code !== "numero_pedido_duplicado") throw erro;
+            if (!await confirmarNumeroRepetido(erro.data)) return null;
+            dados.set("confirmacao_duplicidade", erro.data.confirmacao_duplicidade);
+        }
+    }
+}
+
+async function salvarPedido(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const modal = form.closest(".modal");
     const submit = form.querySelector('button[type="submit"]');
+    if (submit.disabled) return;
+    const texto = submit.textContent;
+    form.querySelector(".form-feedback").hidden = true;
     submit.disabled = true;
     submit.textContent = "Salvando...";
+    modal.inert = true;
+    let resposta;
     try {
-        const data = await window.requestJson(form.action, { method: "POST", headers: { "X-CSRF-Token": csrfToken }, body: new FormData(form) });
-        if (!data.success) { mostrarErroFormulario(form, data.error || "Não foi possível atualizar o pedido. Confira os dados e tente novamente."); return; }
-        fecharModal("modalEditar");
-        location.reload();
-    } catch (error) {
-        console.error(error);
-        mostrarErroFormulario(form, error.message);
-    } finally {
-        submit.disabled = false;
-        submit.textContent = "Salvar alterações";
+        resposta = await enviarPedido(form);
+        if (resposta?.success) {
+            location.reload();
+            return;
+        }
+    } catch (erro) {
+        resposta = { error: erro.message };
     }
-});
+    modal.inert = false;
+    submit.disabled = false;
+    submit.textContent = texto;
+    if (resposta === null) form.elements.numero_pedido.focus();
+    else mostrarErroFormulario(form, resposta?.error || "Não foi possível salvar o pedido.");
+}
 
 document.addEventListener("click", event => {
     const target = event.target;
@@ -267,7 +302,7 @@ document.addEventListener("keydown", event => {
 });
 // Mantém a navegação por teclado dentro do diálogo aberto.
 document.addEventListener("keydown", event => {
-    if (event.key !== "Tab") return;
+    if (event.key !== "Tab" || document.querySelector("dialog[open]")) return;
     const modal = document.querySelector('.modal[aria-hidden="false"]');
     if (!modal) return;
     const items = [...modal.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]')].filter(el => el.offsetParent !== null);
@@ -288,18 +323,6 @@ function limparEstadoFormulario(form) {
     form.querySelectorAll("input,select,textarea").forEach(el => el.setCustomValidity(""));
     const feedback = form.querySelector(".form-feedback"); if (feedback) { feedback.hidden = true; feedback.textContent = ""; }
 }
-document.getElementById("formNovo")?.addEventListener("submit", async function(event) {
-    event.preventDefault();
-    const form = this, submit = form.querySelector('[type="submit"]');
-    submit.disabled = true; submit.textContent = "Salvando...";
-    try {
-        const data = await window.requestJson(form.action, {method:"POST", headers:{"X-CSRF-Token":csrfToken, "X-Requested-With":"XMLHttpRequest"}, body:new FormData(form)});
-        if (!data.success) { mostrarErroFormulario(form, data.error || "Não foi possível salvar o pedido."); return; }
-        location.reload();
-    } catch (error) { mostrarErroFormulario(form, error.message); }
-    finally { submit.disabled = false; submit.textContent = "Salvar pedido"; }
-});
-
 function mostrarAviso(mensagem, elemento) {
     let aviso = document.getElementById("aviso-interacao");
     if (!aviso) { aviso = document.createElement("div"); aviso.id = "aviso-interacao"; aviso.className = "interaction-notice"; aviso.setAttribute("role", "alert"); document.querySelector(".workspace")?.prepend(aviso); }
@@ -311,6 +334,7 @@ function mostrarErroFormulario(form, mensagem) {
     if (aviso) { aviso.hidden = false; aviso.textContent = mensagem; aviso.tabIndex = -1; aviso.focus(); }
 }
 document.querySelectorAll("#formNovo, #formEditar").forEach(form => {
+    form.addEventListener("submit", salvarPedido);
     form.addEventListener("invalid", event => {
         const field = event.target;
         field.setAttribute("aria-invalid", "true");

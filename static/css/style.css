@@ -2012,3 +2012,31 @@ button.navbar-logout { border: 0; background: transparent; padding: 4px; font: i
 button.navbar-logout:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 .flash-error { border-left-color: var(--danger); }
 .flash-success { border-left-color: var(--success); }
+
+/* Confirmação sobre o formulário de pedido, sem descartar os campos. */
+#confirmarDuplicidade {
+    width: min(460px, 92vw);
+    margin: auto;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    overflow-wrap: anywhere;
+}
+#confirmarDuplicidade::backdrop { background: rgb(5 11 18 / 72%); }
+#confirmarDuplicidade .modal-footer { flex-wrap: wrap; }
+#confirmarDuplicidade button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+#resumoDuplicidade { padding: 20px 22px; line-height: 1.5; }
+#resumoDuplicidade strong { color: var(--primary); }
+#resumoDuplicidade dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 6px 16px;
+    margin: 16px 0;
+    padding: 14px;
+    background: var(--surface-2);
+    border-radius: var(--radius-sm);
+    font-size: .9rem;
+}
+#resumoDuplicidade dt { color: var(--muted); }
